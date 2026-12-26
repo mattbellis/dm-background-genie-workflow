@@ -1,20 +1,27 @@
 """Opposite-sign dimuon probability, event by event.
 
 The calculation is deliberately *not* a Monte Carlo over decays.  Each
-final-state hadron contributes an independent Bernoulli probability p_i of
-delivering a detectable muon of a definite sign.  Then
+final-state hadron i is an independent source that yields at most ONE
+detectable muon: positive with probability a_i, negative with b_i, none
+with 1 - a_i - b_i.  Then
 
-    P(at least one mu+) = 1 - prod_{i in +} (1 - p_i)
-    P(at least one mu-) = 1 - prod_{i in -} (1 - p_i)
-    P(opposite-sign pair) = P(mu+) * P(mu-)
+    P(no mu+)        = prod_i (1 - a_i)
+    P(no mu-)        = prod_i (1 - b_i)
+    P(neither)       = prod_i (1 - a_i - b_i)
+    P(opposite sign) = 1 - P(no mu+) - P(no mu-) + P(neither)
 
-which factorises because the p_i are independent.  The prompt lepton from
+When every source has a single sign this equals P(mu+) * P(mu-).  The
+general form matters for K0L, which can give either sign but never both:
+treating its two signs as independent would let one hadron supply both
+muons of a pair.  The prompt lepton from
 a CC vertex enters with p = 1 if it is a muon above threshold and 0
 otherwise, so nu_mu CC events reduce to "probability of finding one mu+",
 while NC and nu_e CC events need one of each and are correspondingly rarer.
 
-Neutral parents (K0L, D0) yield a muon of either sign with equal
-probability, so they are split into two candidate rows of weight p/2.
+The muon sign follows the parent's charge for pions and kaons, and the charm
+quark for charmed hadrons (D0 gives a positive muon, D0bar a negative one).
+Only K0L gives either sign; it gets two candidate rows of weight p/2 that
+share one ``source_idx``, so they are combined as exclusive outcomes.
 
 Threshold model
 ---------------
@@ -105,7 +112,7 @@ def build_candidates(events: pd.DataFrame, e_mu_min: float,
                     dict(
                         event_id=int(evt.event_id), e_nu=float(evt.e_nu),
                         is_cc=bool(evt.is_cc), nu_pdg=int(evt.nu_pdg),
-                        kind="prompt", source_pdg=pdg,
+                        kind="prompt", source_pdg=pdg, source_idx=j,
                         charge=-1 if pdg > 0 else +1,   # pdg 13 is mu-
                         e_parent=e, p_mu=float(e >= e_mu_min),
                         e_mu_mean=e, cos_to_lepton=cos_lep, cos_to_beam=cos_beam,
@@ -124,18 +131,20 @@ def build_candidates(events: pd.DataFrame, e_mu_min: float,
                 continue
             e_mu = float(mean_muon_energy(sp, e, e_mu_min))
 
-            if sp.charge == 0:
+            if sp.muon_sign == 0:
+                # K0L: pi- mu+ nu and pi+ mu- nu equally
                 charges = ((+1, 0.5), (-1, 0.5))
             else:
-                # pi+ -> mu+, K+ -> mu+, D+ -> mu+ ; sign follows the parent
-                charges = ((sp.charge, 1.0),)
+                # pi+/K+ -> mu+ (sign of the hadron); charm -> sign of the
+                # charm quark, so D0 -> mu+ and D0bar -> mu- despite charge 0
+                charges = ((sp.muon_sign, 1.0),)
 
             for q, frac in charges:
                 rows.append(
                     dict(
                         event_id=int(evt.event_id), e_nu=float(evt.e_nu),
                         is_cc=bool(evt.is_cc), nu_pdg=int(evt.nu_pdg),
-                        kind="decay", source_pdg=pdg, charge=q,
+                        kind="decay", source_pdg=pdg, source_idx=j, charge=q,
                         e_parent=e, p_mu=p * frac, e_mu_mean=e_mu,
                         cos_to_lepton=cos_lep, cos_to_beam=cos_beam,
                     )
@@ -149,7 +158,7 @@ def build_candidates(events: pd.DataFrame, e_mu_min: float,
                 dict(
                     event_id=int(evt.event_id), e_nu=float(evt.e_nu),
                     is_cc=bool(evt.is_cc), nu_pdg=int(evt.nu_pdg),
-                    kind="prompt", source_pdg=pdg,
+                    kind="prompt", source_pdg=pdg, source_idx=-1,
                     charge=-1 if pdg > 0 else +1,
                     e_parent=float(evt.lep_e),
                     p_mu=float(float(evt.lep_e) >= e_mu_min),
@@ -159,7 +168,7 @@ def build_candidates(events: pd.DataFrame, e_mu_min: float,
             )
 
     cols = ["event_id", "e_nu", "is_cc", "nu_pdg", "kind", "source_pdg",
-            "charge", "e_parent", "p_mu", "e_mu_mean",
+            "source_idx", "charge", "e_parent", "p_mu", "e_mu_mean",
             "cos_to_lepton", "cos_to_beam"]
     return pd.DataFrame(rows, columns=cols)
 
@@ -188,18 +197,28 @@ def event_probabilities(candidates: pd.DataFrame, events: pd.DataFrame,
         base["p_os"] = 0.0
         return base
 
-    cand = cand.assign(_q=np.log1p(-np.clip(cand["p_mu"], 0.0, 1.0 - 1e-15)))
-    grouped = cand.groupby(["event_id", "charge"])["_q"].sum().unstack(fill_value=0.0)
-    for q in (-1, 1):
-        if q not in grouped.columns:
-            grouped[q] = 0.0
+    cand = cand.copy()
+    if "source_idx" not in cand:            # old tables: every row is its own source
+        cand["source_idx"] = np.arange(len(cand))
+    cand["_a"] = np.where(cand["charge"] > 0, cand["p_mu"], 0.0)
+    cand["_b"] = np.where(cand["charge"] < 0, cand["p_mu"], 0.0)
+    src = cand.groupby(["event_id", "source_idx"])[["_a", "_b"]].sum()
 
-    p_plus = 1.0 - np.exp(grouped[1].to_numpy())
-    p_minus = 1.0 - np.exp(grouped[-1].to_numpy())
+    cap = 1.0 - 1e-15                        # a prompt muon has p = 1
+    with np.errstate(divide="ignore"):
+        src["_la"] = np.log1p(-np.clip(src["_a"], 0.0, cap))
+        src["_lb"] = np.log1p(-np.clip(src["_b"], 0.0, cap))
+        src["_lc"] = np.log1p(-np.clip(src["_a"] + src["_b"], 0.0, cap))
+    ev = src.groupby(level="event_id")[["_la", "_lb", "_lc"]].sum()
+
+    # 1 - P(no+) - P(no-) + P(neither), written with expm1 to keep precision
+    p_plus = -np.expm1(ev["_la"].to_numpy())
+    p_minus = -np.expm1(ev["_lb"].to_numpy())
+    p_os = np.clip(p_plus + p_minus + np.expm1(ev["_lc"].to_numpy()), 0.0, 1.0)
 
     out = pd.DataFrame(
-        {"event_id": grouped.index.to_numpy(),
-         "p_plus": p_plus, "p_minus": p_minus, "p_os": p_plus * p_minus}
+        {"event_id": ev.index.to_numpy(),
+         "p_plus": p_plus, "p_minus": p_minus, "p_os": p_os}
     )
     base = events[["event_id", "e_nu", "is_cc", "nu_pdg"]].merge(
         out, on="event_id", how="left"

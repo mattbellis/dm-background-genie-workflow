@@ -40,6 +40,22 @@ class Species:
     approximate_spectrum: bool = False
 
     @property
+    def muon_sign(self) -> int:
+        """Charge of the muon this hadron's muonic decay produces.
+
+        +1 or -1 when it is fixed, 0 when either sign occurs.  For pions and
+        charged kaons it is the hadron's charge.  For charmed hadrons it is
+        set by the charm quark, NOT the hadron charge: c -> s mu+ nu, so every
+        hadron carrying c (positive PDG code: D+, D0, Ds+, Lambda_c+) gives a
+        positive muon, and every anti-charm hadron a negative one.  A D0 is
+        neutral but its muon is always positive (D0 -> K- mu+ nu).  K0L
+        decays to pi- mu+ nu and pi+ mu- nu equally, so it gives either sign.
+        """
+        if self.lambda_key == "charm":
+            return 1 if self.pdg > 0 else -1
+        return self.charge
+
+    @property
     def is_prompt_scale(self) -> bool:
         """True for charmed hadrons (ctau of order 100 um)."""
         return self.ctau_m < 1e-2
@@ -148,6 +164,6 @@ def lookup(pdg: int) -> Optional[Species]:
     return SPECIES.get(int(pdg))
 
 
-#: Neutral hadrons still produce muons (K0L, D0) but produce no *charge*
-#: information for the muon.  We treat the resulting muon sign as 50/50.
-NEUTRAL_PARENTS = frozenset(s.pdg for s in SPECIES.values() if s.charge == 0)
+#: Parents whose muon can have either sign (only K0L here).  The neutral D
+#: mesons are NOT in this set: their muon sign follows the charm quark.
+NEUTRAL_PARENTS = frozenset(s.pdg for s in SPECIES.values() if s.muon_sign == 0)

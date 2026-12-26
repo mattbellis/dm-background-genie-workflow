@@ -48,9 +48,11 @@ class GenieConfig:
     tune: str = "GHE19_00b_00_000"
     event_generator_list: str = "HEDIS"
 
-    #: Spline energy ceiling in GeV.  Must cover the top of the flux you
-    #: intend to fold in, with headroom.
-    spline_max_energy: float = 1.0e5
+    #: Spline energy ceiling in GeV.  Must sit well ABOVE the highest
+    #: generated energy: an event sample at exactly the last knot inherits
+    #: whatever happens at the spline's endpoint (suspected cause of the
+    #: NC/CC jump from 0.36 to 0.65 at 100 TeV with a 100 TeV ceiling).
+    spline_max_energy: float = 1.0e6
     spline_knots: int = 200
 
     flavours: Sequence[int] = (14, -14, 12, -12, 16, -16)
@@ -90,10 +92,16 @@ class GenieConfig:
 
 
 def target_string(targets: Dict[int, float]) -> str:
-    """GENIE composite-target spec with mass fractions normalised to 1."""
+    """GENIE composite-target spec with mass fractions normalised to 1.
+
+    Entries are COMMA-separated: gevgen splits -t on "," (gEvGen.cxx,
+    utils::str::Split(stgtmix, ",")).  With any other separator it sees one
+    entry, atoi() stops at the first "[", and it silently generates on the
+    first nucleus alone, through the single-target code path.
+    """
     total = sum(targets.values())
     parts = [f"{pdg}[{frac / total:.6f}]" for pdg, frac in sorted(targets.items())]
-    return ";".join(parts)
+    return ",".join(parts)
 
 
 def _spline_path(cfg: GenieConfig, pdg: int, target: str) -> Path:

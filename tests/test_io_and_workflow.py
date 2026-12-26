@@ -58,14 +58,15 @@ def test_audit_final_states_counts():
 
 def test_target_string_normalises():
     s = W.target_string(CRUSTAL_ROCK_MASS_FRACTIONS)
-    fracs = [float(p.split("[")[1].rstrip("]")) for p in s.split(";")]
+    fracs = [float(p.split("[")[1].rstrip("]")) for p in s.split(",")]
     assert sum(fracs) == pytest.approx(1.0, abs=1e-5)
     assert len(fracs) == len(CRUSTAL_ROCK_MASS_FRACTIONS)
 
 
-def test_spline_energy_covers_the_flux():
+def test_spline_ceiling_has_headroom_above_the_top_energy():
+    """Generating at exactly the last spline knot is asking for trouble."""
     cfg = W.GenieConfig()
-    assert cfg.spline_max_energy >= max(cfg.energies_gev)
+    assert cfg.spline_max_energy >= 2 * max(cfg.energies_gev)
 
 
 def test_spline_commands_one_per_element_plus_merge():
@@ -204,3 +205,40 @@ def test_makefile_omits_gxmlpath_when_disabled(tmp_path):
                         hadronizer=None, root=tmp_path / "genie")
     text = W.write_makefile(cfg, tmp_path / "Makefile").read_text()
     assert "GXMLPATH" not in text
+
+
+
+def _parse_like_gevgen(s):
+    """Mirror gEvGen.cxx: split on ',', one entry means a single target."""
+    entries = s.split(",")
+    if len(entries) == 1:
+        digits = ""
+        for ch in entries[0]:
+            if not ch.isdigit():
+                break
+            digits += ch
+        return {int(digits): 1.0}
+    out = {}
+    for e in entries:
+        pdg, wgt = e.split("[")
+        out[int(pdg)] = float(wgt.rstrip("]"))
+    return out
+
+
+def test_gevgen_reads_every_nucleus_of_the_rock_mix():
+    """The semicolon bug: gevgen silently used O-16 alone."""
+    from nudimu.medium import CRUSTAL_ROCK_MASS_FRACTIONS
+    mix = _parse_like_gevgen(W.target_string(CRUSTAL_ROCK_MASS_FRACTIONS))
+    assert set(mix) == set(CRUSTAL_ROCK_MASS_FRACTIONS)
+    assert sum(mix.values()) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_semicolons_would_collapse_to_one_nucleus():
+    assert _parse_like_gevgen("1000080160[0.47];1000140280[0.28]") == {1000080160: 1.0}
+
+
+def test_generation_command_uses_the_comma_mix():
+    cfg = W.GenieConfig(flavours=(14,), energies_gev=(1000.0,))
+    (_, _, cmd), = W.generation_commands(cfg)
+    tstr = cmd.split('-t "')[1].split('"')[0]
+    assert ";" not in tstr and tstr.count(",") == len(cfg.targets) - 1

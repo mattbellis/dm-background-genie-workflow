@@ -94,14 +94,36 @@ def test_include_charm_switch():
     assert not (off["source_pdg"] == 411).any()
 
 
-def test_neutral_parent_splits_charge_evenly():
+def test_k0l_splits_muon_sign_evenly():
+    """K0L -> pi- mu+ nu and pi+ mu- nu equally."""
+    ev = frame(make_event(fs=[(130, 0, 0, 500.0)]))
+    c = D.build_candidates(ev, 10.0)
+    k = c[c["source_pdg"] == 130]
+    assert set(k["charge"]) == {-1, 1}
+    assert k[k.charge == 1]["p_mu"].iloc[0] == pytest.approx(
+        k[k.charge == -1]["p_mu"].iloc[0]
+    )
+
+
+@pytest.mark.parametrize("pdg,sign", [(421, +1), (-421, -1), (411, +1), (-411, -1),
+                                      (431, +1), (-431, -1), (4122, +1), (-4122, -1)])
+def test_charm_muon_sign_follows_the_charm_quark(pdg, sign):
+    """c -> s mu+ nu: the D0 is neutral but its muon is always positive."""
+    ev = frame(make_event(fs=[(pdg, 0, 0, 500.0)]))
+    c = D.build_candidates(ev, 10.0)
+    rows = c[c["source_pdg"] == pdg]
+    assert len(rows) == 1
+    assert rows["charge"].iloc[0] == sign
+
+
+def test_d0_fully_supplies_the_opposite_sign_muon_in_numu_cc():
+    """Primary mu- plus a D0: the whole D0 muon probability is mu+."""
     ev = frame(make_event(fs=[(421, 0, 0, 500.0)]))
     c = D.build_candidates(ev, 10.0)
-    d0 = c[c["source_pdg"] == 421]
-    assert set(d0["charge"]) == {-1, 1}
-    assert d0[d0.charge == 1]["p_mu"].iloc[0] == pytest.approx(
-        d0[d0.charge == -1]["p_mu"].iloc[0]
-    )
+    p = D.event_probabilities(c, ev)
+    p_d0 = c[c.source_pdg == 421]["p_mu"].sum()
+    assert p.loc[0, "p_plus"] == pytest.approx(p_d0)
+    assert p.loc[0, "p_os"] == pytest.approx(p_d0)
 
 
 def test_existing_final_state_muon_is_prompt():
@@ -191,3 +213,39 @@ def test_source_breakdown_sums_to_one():
     # prompt primary muon dominates the *expected muon count*, so restrict
     decays = bd[bd["kind"] == "decay"]
     assert decays["expected_muons"].sum() > 0
+
+
+
+# ------------------------------------------- one hadron, at most one muon
+
+def test_single_k0l_cannot_supply_both_muons():
+    """A K0L decays once: mu+ or mu-, never both. Alone, it makes no pair."""
+    ev = frame(make_event(is_cc=False, lep_pdg=14, fs=[(130, 0, 0, 500.0)]))
+    p = D.event_probabilities(D.build_candidates(ev, 10.0), ev)
+    assert p.loc[0, "p_plus"] > 0 and p.loc[0, "p_minus"] > 0
+    assert p.loc[0, "p_os"] == pytest.approx(0.0, abs=1e-18)
+
+
+def test_two_k0l_give_the_exact_pair_probability():
+    """Two K0L, each p/2 per sign: P(one +, one -) = 2 (p/2)^2 = p^2/2."""
+    ev = frame(make_event(is_cc=False, lep_pdg=14,
+                          fs=[(130, 0, 0, 500.0), (130, 0, 0, 500.0)]))
+    c = D.build_candidates(ev, 10.0)
+    p_one = c[c.source_pdg == 130].groupby("source_idx")["p_mu"].sum().iloc[0]
+    p = D.event_probabilities(c, ev)
+    assert p.loc[0, "p_os"] == pytest.approx(p_one**2 / 2, rel=1e-6)
+
+
+def test_single_sign_sources_still_factorise():
+    """With no two-sign sources the exact rule equals P(mu+) * P(mu-)."""
+    ev = frame(make_event(is_cc=False, lep_pdg=14,
+                          fs=[(211, 0, 0, 100.0), (-211, 0, 0, 100.0), (421, 0, 0, 300.0)]))
+    p = D.event_probabilities(D.build_candidates(ev, 10.0), ev)
+    assert p.loc[0, "p_os"] == pytest.approx(p.loc[0, "p_plus"] * p.loc[0, "p_minus"], rel=1e-9)
+
+
+def test_old_candidate_tables_without_source_idx_still_work():
+    ev = frame(make_event(fs=[(211, 0, 0, 100.0)]))
+    c = D.build_candidates(ev, 10.0).drop(columns=["source_idx"])
+    p = D.event_probabilities(c, ev)
+    assert p.loc[0, "p_os"] > 0
